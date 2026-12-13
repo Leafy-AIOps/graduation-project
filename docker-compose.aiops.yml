@@ -184,6 +184,9 @@ services:
       # #123: Controller 와 같은 target bindings 를 읽어 대상별 실행 가능 조치만 LLM 후보로 준다.
       # REMEDIATION_TARGET_BINDINGS_LOCAL_PATH 를 설정한 경우에만 켜진다 (비우면 제한 없음).
       REMEDIATION_TARGET_BINDINGS_PATH: ${REMEDIATION_TARGET_BINDINGS_LOCAL_PATH:+/app/config/remediation_targets.yml}
+      # #149: 관측 신호 게이트·힌트 (v2 프롬프트 전용, 기본 꺼짐). docs/llm/SIGNAL_GATE_HINTS.md
+      LLM_SIGNAL_GATE: ${LLM_SIGNAL_GATE:-false}
+      LLM_SIGNAL_HINTS: ${LLM_SIGNAL_HINTS:-false}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

@@ -44,6 +44,10 @@ class Settings:
     prompt_builder: str = os.getenv("PROMPT_BUILDER", "v2")
     # Controller 와 같은 target bindings 파일 (#123). 비우면 대상별 조치 제한 없음.
     target_bindings_path: str = os.getenv("REMEDIATION_TARGET_BINDINGS_PATH", "")
+    # 관측 신호 활용 (#149, v2 프롬프트 전용, 기본 꺼짐). gate = 신호로 성립하지 않는 조치를 후보에서 뺀다,
+    # hints = 신호를 프롬프트에 보여 준다. 측정 결과는 docs/llm/SIGNAL_GATE_HINTS.md.
+    llm_signal_gate: bool = os.getenv("LLM_SIGNAL_GATE", "false").lower() == "true"
+    llm_signal_hints: bool = os.getenv("LLM_SIGNAL_HINTS", "false").lower() == "true"
     observation_bindings: str = os.getenv("OBSERVATION_BINDINGS", "[]")
     # 경보별 입력 컨텍스트 저장 위치(평가 픽스처용). 비우면 저장하지 않는다. 예: /app/results/context
     context_capture_dir: str = os.getenv("CONTEXT_CAPTURE_DIR", "")

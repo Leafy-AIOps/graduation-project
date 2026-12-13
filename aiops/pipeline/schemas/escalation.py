@@ -14,12 +14,17 @@ LLM 이 저위협·비파괴 상황에서 ISOLATE·RESTART·RECREATE 같은 고�
   2 low_threat_caps_action             threat_level=low 인데 NONE·NOTIFY 밖의 조치
   3 isolate_requires_outbound_evidence ISOLATE·PAUSE 인데 컨테이너 자신의 수상한 outbound 증거가 없음
   4 restart_requires_degradation_evidence RESTART·RECREATE·ROLLBACK 인데 서비스 실패·저하 증거가 없음
-1·2 는 LLM 출력만 보므로 항상 적용한다. 3·4 는 evidence_profile 이 있을 때만(legacy 프롬프트·옛 픽스처는 None).
+  5 lock_requires_auth_failure_evidence   LOCK_ACCOUNT 인데 반복된 로그인 실패 증거가 없음
+  6 throttle_requires_resource_pressure   THROTTLE 인데 대상의 CPU·메모리 압박 증거가 없음
+1·2 는 LLM 출력만 보므로 항상 적용한다. 3~6 은 evidence_profile 이 있을 때만(legacy 프롬프트·옛 픽스처는 None).
+3~6 은 LLM 출력과 무관하게 신호만으로 정해지므로 SIGNAL_REQUIREMENTS 한 표로 두고, builder 의 신호 게이트
+(unsupported_actions: 성립하지 않는 조치를 프롬프트·출력 스키마에서 미리 뺀다)와 같이 쓴다.
 신호가 "모름"(수집 실패)이면 거짓이라 고위험 조치는 NOTIFY 로 떨어진다 — 증거가 없을 때 사람에게 넘기는 것이 맞고,
 과소대응 지표로 드러나므로 숨겨지지 않는다.
 
-THROTTLE·LOCK_ACCOUNT·KILL_SESSIONS 는 이번에 상한을 두지 않는다 (되돌릴 수 있거나 시간 제한이 있고,
-측정에서 과잉대응의 주범은 RESTART·RECREATE·ISOLATE 였다).
+KILL_SESSIONS 는 상한을 두지 않는다 (호스트 DB 연결 정리, 대상 종류로만 정해진다). LOCK_ACCOUNT 는 12-03 측정에서
+로그인 성공 줄에 보인 계정을 잠그는 오판이 나와 규칙 5 를 뒀다. THROTTLE 은 되돌릴 수 있어 처음에는 상한을 두지
+않았지만, 다른 조치를 막으면 근거 없는 THROTTLE 로 몰리는 것이 12-03 측정에서 보여 규칙 6 을 뒀다.
 """
 
 from __future__ import annotations
@@ -27,13 +32,27 @@ from __future__ import annotations
 from schemas.actions import NO_TARGET_ACTIONS
 
 # builder 가 계산해 넘기는 관측 신호 이름. 전부 bool.
-EVIDENCE_SIGNALS = ("service_degraded", "outbound_suspicious", "resource_pressure")
+EVIDENCE_SIGNALS = ("service_degraded", "outbound_suspicious", "resource_pressure", "auth_failures",
+                    "dependency_failure")
 
 ISOLATING_ACTIONS = ("ISOLATE", "PAUSE")
 RESTARTING_ACTIONS = ("RESTART", "RECREATE", "ROLLBACK")
 
-CAP_REASONS = ("benign_class_caps_action", "low_threat_caps_action",
-               "isolate_requires_outbound_evidence", "restart_requires_degradation_evidence")
+# (필요한 신호, 그 신호가 꺼져 있으면 성립하지 않는 조치, 상한 사유) — 규칙 3~6
+SIGNAL_REQUIREMENTS = (
+    ("outbound_suspicious", ISOLATING_ACTIONS, "isolate_requires_outbound_evidence"),
+    ("service_degraded", RESTARTING_ACTIONS, "restart_requires_degradation_evidence"),
+    ("auth_failures", ("LOCK_ACCOUNT",), "lock_requires_auth_failure_evidence"),
+    ("resource_pressure", ("THROTTLE",), "throttle_requires_resource_pressure"),
+)
+CAP_REASONS = ("benign_class_caps_action", "low_threat_caps_action") + tuple(r for _, _, r in SIGNAL_REQUIREMENTS)
+
+
+def unsupported_actions(evidence_profile: dict | None) -> tuple:
+    """관측 신호만으로 상한에 걸릴 조치 (규칙 3~6). evidence_profile 이 None 이면 ()."""
+    if evidence_profile is None:
+        return ()
+    return tuple(a for signal, actions, _ in SIGNAL_REQUIREMENTS if not evidence_profile.get(signal) for a in actions)
 
 
 def cap_reason(action: str, incident_class: str, threat_level: str, evidence_profile: dict | None) -> str | None:
@@ -46,10 +65,9 @@ def cap_reason(action: str, incident_class: str, threat_level: str, evidence_pro
         return "low_threat_caps_action"
     if evidence_profile is None:
         return None
-    if action in ISOLATING_ACTIONS and not evidence_profile.get("outbound_suspicious"):
-        return "isolate_requires_outbound_evidence"
-    if action in RESTARTING_ACTIONS and not evidence_profile.get("service_degraded"):
-        return "restart_requires_degradation_evidence"
+    for signal, actions, reason in SIGNAL_REQUIREMENTS:
+        if action in actions and not evidence_profile.get(signal):
+            return reason
     return None
 
 

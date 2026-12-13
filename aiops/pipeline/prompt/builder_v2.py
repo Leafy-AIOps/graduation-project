@@ -30,7 +30,8 @@ from datetime import datetime, timezone
 from correlation import to_instant
 from prompt.log_line import account_values, is_priority, path_values, pattern_key, render_compact
 from prompt.network_section import build_network_section_v2
-from schemas.executable import allowed_actions
+from schemas.escalation import unsupported_actions
+from schemas.executable import HOST_ACTIONS, allowed_actions
 from schemas.targets import candidates
 from schemas.actions import (ACCOUNT_ID_PATTERN, ACCOUNT_TARGET_PREFIX, ACTION_PARAMETERS, ACTION_TYPES,
                              INCIDENT_CLASSES, NO_TARGET_ACTIONS, RATE_LIMIT_BURSTS, RECOMMEND_SCOPE,
@@ -60,18 +61,21 @@ ACTION_GUIDE = {
     "ROLLBACK": "the failure began right after a deployment or configuration change.",
 }
 NOT_EXECUTABLE_NOTE = "Actions not listed above cannot be executed on this target; when such an action would fit, choose NOTIFY."
+# 신호 게이트가 조치를 뺐을 때. "NOTIFY 를 골라라" 로 몰지 않는다 — 남은 조치 가운데 맞는 것을 고르게 한다.
+GATED_NOTE = "Actions not listed above are ruled out by the observed evidence or cannot be executed on this target. Choose the listed action that fits best."
 
 
-def system_prompt(allowed_actions=None) -> str:
+def system_prompt(allowed_actions=None, gated: bool = False) -> str:
     """
     v2 system 프롬프트. allowed_actions(#123, 대상별 실행 가능 1차 조치)가 None 이면 모든 1차 조치를
     보여 주고, 있으면 그 조치만 ACTION GUIDE 와 action_type 목록에 남긴다 — 실행할 수 없는 조치는 모델이
     고를 수 없게 하는 것이 먼저고, 파서 검사(schemas/executable.apply_executable)는 이중 안전장치다.
+    gated=True 는 목록이 신호 게이트로 줄었다는 뜻이다 (안내문만 다르다).
     """
     actions = tuple(ACTION_TYPES if allowed_actions is None else allowed_actions)
     guide = "\n".join(f"- {a}: {ACTION_GUIDE[a]}" for a in actions if a in ACTION_GUIDE)
     if allowed_actions is not None and len(actions) < len(ACTION_TYPES):
-        guide += "\n- " + NOT_EXECUTABLE_NOTE
+        guide += "\n- " + (GATED_NOTE if gated else NOT_EXECUTABLE_NOTE)
     return f"""You are an AIOps incident analyst for a containerized web service. Read the ALERT, METRICS, LOGS and NETWORK sections and return one JSON object only. Respond in English.
 
 Every evidence item in the input starts with an ID in brackets, such as [A1], [M2], [L3], [N1]. All times are UTC.
@@ -555,13 +559,20 @@ def _recommend_section(identity, alert_labels: dict, alert_text: str, paths: dic
 # 전부 관측 입력에서만 계산한다. LLM 출력·시나리오 이름·정답은 쓰지 않는다. 수집 실패는 거짓(fail closed).
 DEGRADED_LINES_MIN = 3            # 5xx 또는 ERROR+예외 줄이 이만큼 있어야 "저하" 로 본다
 MEMORY_PRESSURE_RATIO = 0.9       # memory_working_set / memory_limit
-CPU_PRESSURE_CORES = 0.8          # cpu_usage (cores)
+CPU_PRESSURE_CORES = 0.5          # cpu_usage (cores) 의 경보 시점 값. HighCpuUsage 룰의 50% 와 같은 기준
+AUTH_FAILURE_LINES_MIN = 3        # 로그인 실패 줄이 이만큼 있어야 "반복된 실패" 로 본다
+DEPENDENCY_LINES_MIN = 2          # 다른 서비스로의 연결 실패 예외가 이만큼 있어야 "의존 장애" 로 본다
 _SEVERE_LEVELS = {"ERROR", "FATAL", "PANIC", "CRITICAL", "SEVERE"}
 _CRASH_TEXT = re.compile(r"(?i)\b(?:oom\w*|out ?of ?memory\w*|killed process|exited with code|container died)\b")
 # 룰 식의 데이터 채널: 컨테이너 재시작·메모리 메트릭·대상 다운(up==0, absent) / 컨테이너 자신의 네트워크 흐름 / 자원 메트릭
 _DEGRADATION_EXPR = re.compile(r"container_restarts_total|memory_working_set|\bup\{[^}]*\}\s*==\s*0|\babsent\(")
 _NETWORK_EXPR = re.compile(r'log_type="network"|event_type="connection|container_network_|dst_ip')
 _RESOURCE_EXPR = re.compile(r"container_cpu_usage_seconds_total|memory_working_set")
+# 계정 로그인 실패. 인증 없이 접근한 요청(401 unauthenticated)은 계정 공격이 아니라 넣지 않는다.
+# 이 서비스가 다른 서비스에 붙지 못해서 난 예외 (예외 클래스·메시지). 이 컨테이너를 재시작·격리해도 고쳐지지 않는다.
+_DEPENDENCY_TEXT = re.compile(r"(?i)connection refused|connect(?:ion)? timed out|read timed out|unknownhost"
+                              r"|no route to host|connectexception|webclientrequestexception")
+_AUTH_FAILURE_TEXT = re.compile(r"(?i)로그인 실패|login fail|bad credentials|wrong_password|invalid (?:password|credentials)")
 
 
 def _json_record(entry: dict) -> dict | None:
@@ -583,7 +594,8 @@ def _series_values(metrics: dict, name: str) -> list[float]:
 
 def evidence_profile(alert_labels: dict, rule, metrics: dict, logs: list, network, policy=None) -> dict:
     """
-    관측 입력 -> {"service_degraded", "outbound_suspicious", "resource_pressure": bool, "basis": [근거]}.
+    관측 입력 -> {"service_degraded", "outbound_suspicious", "resource_pressure", "auth_failures",
+                  "dependency_failure": bool, "basis": [근거]}.
     basis 는 어느 입력이 신호를 켰는지 짧은 코드로 남긴다 (Loki 기록·사후 분석용).
 
     service_degraded   : 5xx 줄 ≥ DEGRADED_LINES_MIN / ERROR 급이면서 예외·스택이 있는 줄 ≥ DEGRADED_LINES_MIN /
@@ -591,16 +603,24 @@ def evidence_profile(alert_labels: dict, rule, metrics: dict, logs: list, networ
                          경보 룰 식이 재시작·메모리 메트릭이거나 대상 다운(up==0·absent)
     outbound_suspicious: NETWORK 흐름 중 출발지가 경보 대상 서비스이고 allowlist 위반 / 경보 룰 식이 네트워크 채널 /
                          경보 라벨에 v2_dst_ip (네트워크 룰이 붙인 목적지)
-    resource_pressure  : cpu_usage 피크 ≥ CPU_PRESSURE_CORES / 메모리 비율 ≥ MEMORY_PRESSURE_RATIO / 룰 식이 자원 메트릭
-                         (1차 구현에서는 기록만 한다 — THROTTLE 상한은 두지 않는다)
+    resource_pressure  : 경보 시점(마지막 표본)의 cpu_usage ≥ CPU_PRESSURE_CORES / 메모리 비율 ≥ MEMORY_PRESSURE_RATIO /
+                         룰 식이 자원 메트릭. 창 안의 피크가 아니라 마지막 값을 본다 — 기동 직후의 순간 피크는
+                         지금 걸린 부하가 아니다. THROTTLE 상한은 두지 않고 힌트(signal_hints)에만 쓴다.
+    auth_failures      : 로그인 실패 줄 ≥ AUTH_FAILURE_LINES_MIN (LOCK_ACCOUNT 의 근거)
+    dependency_failure : ERROR+예외 줄 가운데 다른 서비스로의 연결 실패(connection refused·timeout 등)가
+                         DEPENDENCY_LINES_MIN 이상. 켜지면 (1) 그 줄들과 그 줄 수만큼의 5xx 는 service_degraded 근거에서
+                         빼고(서비스는 살아 있고 의존 대상이 죽은 것), (2) 경보가 가리킨 목적지 IP 가 그 예외 메시지에
+                         나오면 outbound_suspicious 를 끈다(앱이 스스로 부르다 실패한 의존 대상이지 수상한 목적지가 아니다)
     """
     basis = []
     expr = (getattr(rule, "expr", None) or "") if rule is not None else ""
 
-    status_5xx = severe_exc = 0
+    status_5xx = severe_exc = login_failures = 0
+    dependency_text = []   # 연결 실패 예외의 클래스·메시지
     crash_text = False
     for e in logs or ():
         rec = _json_record(e)
+        login_failures += bool(_AUTH_FAILURE_TEXT.search(str(e.get("line", "") if rec is None else rec.get("message", ""))))
         if rec is None:
             crash_text = crash_text or bool(_CRASH_TEXT.search(str(e.get("line", ""))))
             continue
@@ -613,8 +633,15 @@ def evidence_profile(alert_labels: dict, rule, metrics: dict, logs: list, networ
         level = str(rec.get("level") or rec.get("error_severity") or "").upper()
         if level in _SEVERE_LEVELS and (rec.get("exception_class") or rec.get("stack_trace")):
             severe_exc += 1
+            exc_text = f"{rec.get('exception_class', '')} {rec.get('exception_message', '')}"
+            if _DEPENDENCY_TEXT.search(exc_text):
+                dependency_text.append(exc_text)
         if not crash_text and _CRASH_TEXT.search(str(rec.get("message", ""))):
             crash_text = True
+    dependency_failure = len(dependency_text) >= DEPENDENCY_LINES_MIN
+    if dependency_failure:   # 의존 장애로 설명되는 줄은 이 서비스의 저하 근거가 아니다
+        status_5xx = max(0, status_5xx - len(dependency_text))
+        severe_exc -= len(dependency_text)
     if status_5xx >= DEGRADED_LINES_MIN:
         basis.append(f"logs:5xx={status_5xx}")
     if severe_exc >= DEGRADED_LINES_MIN:
@@ -649,29 +676,62 @@ def evidence_profile(alert_labels: dict, rule, metrics: dict, logs: list, networ
                 break
     if _NETWORK_EXPR.search(expr):
         outbound.append("rule:network_channel")
-    if any(k in alert_labels for k in ("v2_dst_ip", "dst_ip")):
+    alert_dst = alert_labels.get("v2_dst_ip") or alert_labels.get("dst_ip")
+    if alert_dst:
         outbound.append("alert:dst_ip_label")
+    if dependency_failure:
+        basis.append(f"logs:dependency_failure={len(dependency_text)}")
+        if alert_dst and any(str(alert_dst) in text for text in dependency_text):
+            outbound = []
+            basis.append("logs:alert_dst_is_failing_dependency")
     basis.extend(outbound)
 
     cpu = _series_values(metrics, "cpu_usage")
     pressure = []
-    if cpu and max(cpu) >= CPU_PRESSURE_CORES:
-        pressure.append(f"metrics:cpu_peak={_num(max(cpu))}")
+    if cpu and cpu[-1] >= CPU_PRESSURE_CORES:
+        pressure.append(f"metrics:cpu_latest={_num(cpu[-1])}")
     if mem_ratio is not None and mem_ratio >= MEMORY_PRESSURE_RATIO:
         pressure.append("metrics:memory_pressure")
     if _RESOURCE_EXPR.search(expr):
         pressure.append("rule:resource_metric")
     basis.extend(p for p in pressure if p not in basis)
+    if login_failures >= AUTH_FAILURE_LINES_MIN:
+        basis.append(f"logs:login_failures={login_failures}")
 
     return {"service_degraded": service_degraded, "outbound_suspicious": bool(outbound),
-            "resource_pressure": bool(pressure), "basis": basis}
+            "resource_pressure": bool(pressure), "auth_failures": login_failures >= AUTH_FAILURE_LINES_MIN,
+            "dependency_failure": dependency_failure, "basis": basis}
+
+
+# 신호 힌트: pipeline 이 계산한 신호를 모델에게도 보여 준다. 켜진 신호에는 그 신호가 뒷받침하는 조치를 한 줄로 붙인다.
+_SIGNAL_HINTS = {
+    "service_degraded": "the service itself is failing; RESTART fits a crashed or hung process, "
+                        "not errors caused by another service being unreachable.",
+    "outbound_suspicious": "this container is the source of unexpected connections; ISOLATE fits a compromised "
+                           "container, not a failed call to a known dependency.",
+    "resource_pressure": "this container is using unusually high CPU or memory right now; "
+                         "THROTTLE limits it without stopping the service.",
+    "auth_failures": "repeated login failures; LOCK_ACCOUNT fits the attacked account listed in ACTION TARGETS.",
+    "dependency_failure": "calls from this service to another host are failing (connection refused or timeouts); "
+                          "restarting or isolating this container does not fix that: NOTIFY.",
+}
+_NO_SIGNAL_HINT = ("No signal is on: prefer NOTIFY, or NONE when the data shows normal or already recovered activity.")
+
+
+def _signals_section(profile: dict) -> str:
+    lines = ["=== OBSERVED SIGNALS (computed by the pipeline from the data above) ==="]
+    for name, hint in _SIGNAL_HINTS.items():
+        lines.append(f"- {name}: yes -> {hint}" if profile.get(name) else f"- {name}: no")
+    if not any(profile.get(name) for name in _SIGNAL_HINTS):
+        lines.append(_NO_SIGNAL_HINT)
+    return "\n".join(lines)
 
 
 class PromptBuilderV2:
     def build(self, alert, metrics: dict, logs: list[dict], container_name: str | None = None,
               network=None, rule=None, received_at=None, log_meta: dict | None = None,
               policy=None, identity=None, evidence_sources=None, escalation_rules: bool = False,
-              bindings: dict | None = None) -> dict:
+              bindings: dict | None = None, signal_gate: bool = False, signal_hints: bool = False) -> dict:
         """
         반환: system, user, evidence_ids(프롬프트에 붙인 ID), target_values({증거 ID: 대상 후보}),
         action_candidates({2차 조치: {파라미터: {값: [근거 증거 ID]}}}), evidence_profile(관측 신호, #122),
@@ -680,6 +740,9 @@ class PromptBuilderV2:
         조금만 줄이고 입력 잘림·홀드아웃 악화를 냈다(docs/llm/ESCALATION_POLICY.md 6절). 하네스 --arm prompt|both 가 켠다.
         bindings(#123, schemas.executable.load_bindings 결과)가 있으면 대상별 실행 가능 1차 조치만 프롬프트·스키마에
         남기고 allowed_actions 로 돌려준다. None 이면 제한 없음(allowed_actions=None).
+        signal_gate=True 면 관측 신호로 성립하지 않는 조치(schemas.escalation.unsupported_actions)와 호스트 대상의
+        컨테이너 조치를 같은 방식으로 미리 뺀다 — 상한이 뒤에서 NOTIFY 로 깎는 대신 모델이 남은 조치에서 고른다.
+        signal_hints=True 면 user 끝에 OBSERVED SIGNALS 절(신호 값과 켜진 신호가 뒷받침하는 조치)을 붙인다.
         """
         if policy is None:
             from prompt.builder import _load_policy
@@ -709,11 +772,21 @@ class PromptBuilderV2:
             evidence_ids.extend(ids)
             sections[name] = {"tokens_est": est_tokens(text), "budget": SECTION_BUDGETS[name],
                               "truncated": truncated, "omitted": omitted}
+        profile = evidence_profile(_labels(alert), rule, metrics, logs or [], network, policy)
+        if signal_hints:
+            texts.append(_signals_section(profile))
         user = "\n".join(texts) + "\n\nAnalyze the above data and respond with JSON only."
         allowed = allowed_actions(identity, bindings, account_candidates=any(
             v.startswith(ACCOUNT_TARGET_PREFIX) for v in candidates(target_values)))
-        system = system_prompt(allowed) + (ESCALATION_RULES if escalation_rules else "")
-        if identity is not None and getattr(identity, "runtime", None) == "host":
+        host = identity is not None and getattr(identity, "runtime", None) == "host"
+        if signal_gate:
+            ruled_out = set(unsupported_actions(profile))
+            # 대상 종류로 정해지는 조치 (HOST_NOTE·schemas.executable 과 같은 규칙을 바인딩 파일 없이도 스키마에서 막는다)
+            ruled_out.update([a for a in ACTION_TYPES if a not in NO_TARGET_ACTIONS + HOST_ACTIONS] if host
+                             else HOST_ACTIONS)
+            allowed = tuple(a for a in (ACTION_TYPES if allowed is None else allowed) if a not in ruled_out)
+        system = system_prompt(allowed, gated=signal_gate) + (ESCALATION_RULES if escalation_rules else "")
+        if host:
             system += HOST_NOTE
         return {
             "system": system,
@@ -721,7 +794,7 @@ class PromptBuilderV2:
             "evidence_ids": evidence_ids,
             "target_values": target_values,
             "action_candidates": action_candidates,
-            "evidence_profile": evidence_profile(_labels(alert), rule, metrics, logs or [], network, policy),
+            "evidence_profile": profile,
             "allowed_actions": list(allowed) if allowed is not None else None,
             "truncated": any(s["truncated"] for s in sections.values()),
             "sections": sections,

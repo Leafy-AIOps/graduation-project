@@ -5,6 +5,8 @@
 - 상한에 걸리면 NOTIFY + proposed_action + cap_reason. 분석은 유효하다. NONE 으로 바꾸지 않는다.
 - evidence_profile 이 없으면(legacy·옛 픽스처) benign·low 규칙만 적용된다.
 - LLM 이 cap_reason 을 보내도 버린다. 2차 권장 조치 경로는 건드리지 않는다.
+- 신호 게이트(signal_gate)는 신호로 성립하지 않는 조치를 프롬프트·스키마에서 미리 빼고, 신호 힌트(signal_hints)는
+  신호 값을 user 프롬프트에 보여 준다. 둘 다 기본 꺼짐.
 
 실행 (pipeline 디렉터리에서):
     python -m unittest discover -s tests -v
@@ -21,9 +23,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from collector.network import NetworkContext  # noqa: E402
 from collector.rules import RuleContext  # noqa: E402
-from prompt.builder_v2 import (DEGRADED_LINES_MIN, ESCALATION_RULES, PromptBuilderV2,  # noqa: E402
-                               evidence_profile)
-from schemas.escalation import CAP_REASONS, apply_cap, cap_reason  # noqa: E402
+from identity import ObservationIdentity  # noqa: E402
+from prompt.builder_v2 import (AUTH_FAILURE_LINES_MIN, DEGRADED_LINES_MIN, DEPENDENCY_LINES_MIN,  # noqa: E402
+                               ESCALATION_RULES, PromptBuilderV2, evidence_profile)
+from schemas.escalation import CAP_REASONS, apply_cap, cap_reason, unsupported_actions  # noqa: E402
 from schemas.llm_output import LLMAnalysisResult, parse_analysis  # noqa: E402
 
 T0 = 1795996800.0   # 2026-11-30T00:00:00Z
@@ -62,8 +65,9 @@ def profile(**kw):
 class EvidenceProfileTest(unittest.TestCase):
     def test_empty_input_is_all_false(self):
         p = profile()
-        self.assertEqual({k: p[k] for k in ("service_degraded", "outbound_suspicious", "resource_pressure")},
-                         {"service_degraded": False, "outbound_suspicious": False, "resource_pressure": False})
+        self.assertEqual({k: v for k, v in p.items() if k != "basis"},
+                         {"service_degraded": False, "outbound_suspicious": False, "resource_pressure": False,
+                          "auth_failures": False, "dependency_failure": False})
         self.assertEqual(p["basis"], [])
 
     def test_5xx_lines_need_minimum_count(self):
@@ -90,6 +94,36 @@ class EvidenceProfileTest(unittest.TestCase):
         # 외부 API 로의 connection refused: 이 컨테이너를 재시작해도 안 고쳐지는 의존 장애
         logs = [log(i, level="WARN", message="external api call failed: connection refused") for i in range(10)]
         self.assertFalse(profile(logs=logs)["service_degraded"])
+
+    def test_dependency_exceptions_and_their_5xx_are_not_degradation(self):
+        # 앱이 외부 API 에 붙지 못해 낸 ERROR+예외와 그 요청의 500: 서비스는 살아 있고 의존 대상이 죽었다
+        def refused(i):
+            return log(i, level="ERROR", exception_class="org.x.WebClientRequestException",
+                       exception_message="Connection refused: api.example/203.0.113.9:443", message="unhandled")
+        n = max(DEGRADED_LINES_MIN, DEPENDENCY_LINES_MIN)
+        logs = [refused(i) for i in range(n)] + [log(i, status="500") for i in range(n)]
+        p = profile(logs=logs)
+        self.assertTrue(p["dependency_failure"])
+        self.assertFalse(p["service_degraded"])
+        self.assertIn(f"logs:dependency_failure={n}", p["basis"])
+        # 의존 장애와 별개의 자체 예외가 충분하면 저하다
+        own = [log(i, level="ERROR", exception_class="java.lang.IllegalStateException", message="boom")
+               for i in range(DEGRADED_LINES_MIN)]
+        both = profile(logs=logs + own)
+        self.assertTrue(both["dependency_failure"] and both["service_degraded"])
+        self.assertFalse(profile(logs=[refused(0)] * (DEPENDENCY_LINES_MIN - 1))["dependency_failure"])
+
+    def test_alert_destination_that_is_a_failing_dependency_is_not_suspicious_outbound(self):
+        def refused(i, ip):
+            return log(i, level="ERROR", exception_class="org.x.WebClientRequestException",
+                       exception_message=f"Connection refused: api.example/{ip}:443", message="unhandled")
+        labels = {"v2_dst_ip": "203.0.113.9"}
+        same = profile(alert_labels=labels, logs=[refused(i, "203.0.113.9") for i in range(DEPENDENCY_LINES_MIN)])
+        self.assertFalse(same["outbound_suspicious"])
+        self.assertIn("logs:alert_dst_is_failing_dependency", same["basis"])
+        # 다른 목적지로의 의존 장애는 경보 목적지를 해명하지 못한다
+        other = profile(alert_labels=labels, logs=[refused(i, "198.51.100.7") for i in range(DEPENDENCY_LINES_MIN)])
+        self.assertTrue(other["outbound_suspicious"] and other["dependency_failure"])
 
     def test_restart_count_increase_and_memory_ratio(self):
         self.assertTrue(profile(metrics=series("restart_count", [0, 0, 2]))["service_degraded"])
@@ -133,10 +167,27 @@ class EvidenceProfileTest(unittest.TestCase):
         # 정책을 못 읽으면 위반을 판정할 수 없다 → 거짓
         self.assertFalse(profile(network=network([bad]), policy=None)["outbound_suspicious"])
 
-    def test_cpu_peak_is_pressure_only(self):
+    def test_cpu_at_alert_time_is_pressure_only(self):
         p = profile(metrics=series("cpu_usage", [0.1, 2.9]))
         self.assertTrue(p["resource_pressure"])
         self.assertFalse(p["service_degraded"])
+
+    def test_cpu_spike_that_already_ended_is_not_pressure(self):
+        # 기동 직후의 순간 피크: 경보 시점에는 부하가 없다
+        self.assertFalse(profile(metrics=series("cpu_usage", [0.01, 2.9, 0.01]))["resource_pressure"])
+
+    def test_login_failures_need_minimum_count(self):
+        def fail(i):
+            return log(i, level="WARN", message=f"[AUTH] 로그인 실패 loginId=user{i} reason=wrong_password")
+        self.assertFalse(profile(logs=[fail(i) for i in range(AUTH_FAILURE_LINES_MIN - 1)])["auth_failures"])
+        p = profile(logs=[fail(i) for i in range(AUTH_FAILURE_LINES_MIN)])
+        self.assertTrue(p["auth_failures"])
+        self.assertIn(f"logs:login_failures={AUTH_FAILURE_LINES_MIN}", p["basis"])
+
+    def test_successful_logins_and_unauthenticated_requests_are_not_auth_failures(self):
+        logs = ([log(i, message=f"[AUTH] 로그인 성공 loginId=user{i} userId={i}") for i in range(5)]
+                + [log(i, message="[BLOCKED] GET /api/x 인증 실패 (status=401, reason=unauthenticated)") for i in range(5)])
+        self.assertFalse(profile(logs=logs)["auth_failures"])
 
 
 def result(action="RESTART", incident_class="failure", threat_level="high", targets=("leafy-backend",)):
@@ -148,6 +199,8 @@ def result(action="RESTART", incident_class="failure", threat_level="high", targ
 DEGRADED = {"service_degraded": True, "outbound_suspicious": False, "resource_pressure": False, "basis": []}
 OUTBOUND = {"service_degraded": False, "outbound_suspicious": True, "resource_pressure": False, "basis": []}
 NOTHING = {"service_degraded": False, "outbound_suspicious": False, "resource_pressure": False, "basis": []}
+AUTH = dict(NOTHING, auth_failures=True)
+PRESSURE = dict(NOTHING, resource_pressure=True)
 
 
 class CapRulesTest(unittest.TestCase):
@@ -169,9 +222,27 @@ class CapRulesTest(unittest.TestCase):
             self.assertEqual(cap_reason(action, "failure", "high", NOTHING), "restart_requires_degradation_evidence")
             self.assertIsNone(cap_reason(action, "failure", "medium", DEGRADED))
 
-    def test_rank2_actions_are_not_capped_by_profile(self):
-        for action in ("THROTTLE", "LOCK_ACCOUNT", "KILL_SESSIONS"):
-            self.assertIsNone(cap_reason(action, "attack", "medium", NOTHING))
+    def test_kill_sessions_is_not_capped_by_profile(self):
+        self.assertIsNone(cap_reason("KILL_SESSIONS", "failure", "medium", NOTHING))
+
+    def test_throttle_needs_resource_pressure(self):
+        self.assertEqual(cap_reason("THROTTLE", "failure", "medium", NOTHING), "throttle_requires_resource_pressure")
+        self.assertEqual(cap_reason("THROTTLE", "failure", "medium", DEGRADED), "throttle_requires_resource_pressure")
+        self.assertIsNone(cap_reason("THROTTLE", "failure", "medium", PRESSURE))
+
+    def test_lock_account_needs_auth_failure_evidence(self):
+        self.assertEqual(cap_reason("LOCK_ACCOUNT", "attack", "medium", NOTHING), "lock_requires_auth_failure_evidence")
+        self.assertIsNone(cap_reason("LOCK_ACCOUNT", "attack", "medium", AUTH))
+
+    def test_unsupported_actions_match_cap_rules(self):
+        # 게이트가 빼는 조치 = 같은 신호에서 상한이 깎는 조치
+        self.assertEqual(unsupported_actions(None), ())
+        for prof in (NOTHING, DEGRADED, OUTBOUND, AUTH, PRESSURE):
+            ruled_out = unsupported_actions(prof)
+            for action in ("THROTTLE", "RESTART", "PAUSE", "ISOLATE", "KILL_SESSIONS", "LOCK_ACCOUNT", "RECREATE",
+                           "ROLLBACK"):
+                self.assertEqual(action in ruled_out, cap_reason(action, "attack", "high", prof) is not None,
+                                 (action, prof))
 
     def test_profile_none_skips_evidence_rules(self):
         self.assertIsNone(cap_reason("ISOLATE", "attack", "high", None))
@@ -259,6 +330,45 @@ class PromptTest(unittest.TestCase):
         for p in (self.build(), self.build(escalation_rules=False)):
             self.assertNotIn("ESCALATION RULES", p["system"])
             self.assertEqual(p["evidence_profile"]["service_degraded"], False)   # 신호는 지침과 무관하게 계산된다
+
+    def test_gate_and_hints_are_off_by_default(self):
+        p = self.build()
+        self.assertIsNone(p["allowed_actions"])
+        self.assertNotIn("OBSERVED SIGNALS", p["user"])
+
+    def test_gate_removes_unsupported_actions_from_prompt_and_schema(self):
+        p = self.build(signal_gate=True)   # 신호 없음, 컨테이너 대상
+        self.assertEqual(p["allowed_actions"], ["NONE", "NOTIFY"])
+        for action in ("THROTTLE", "RESTART", "ISOLATE", "LOCK_ACCOUNT", "KILL_SESSIONS"):
+            self.assertNotIn(f"- {action}:", p["system"])
+        self.assertIn("ruled out by the observed evidence", p["system"])
+        degraded = self.build(metrics=series("restart_count", [0, 1]), signal_gate=True)
+        self.assertEqual(degraded["allowed_actions"], ["NONE", "NOTIFY", "RESTART", "RECREATE", "ROLLBACK"])
+        pressure = self.build(metrics=series("cpu_usage", [0.1, 2.9]), signal_gate=True)
+        self.assertEqual(pressure["allowed_actions"], ["NONE", "NOTIFY", "THROTTLE"])
+
+    def test_gate_limits_host_target_to_host_actions(self):
+        host = ObservationIdentity(site="s", service="db", runtime="host", target="pg", source="x")
+        p = self.build(metrics=series("restart_count", [0, 1]), signal_gate=True, identity=host)
+        self.assertEqual(p["allowed_actions"], ["NONE", "NOTIFY", "KILL_SESSIONS"])
+
+    def test_gated_action_is_downgraded_if_the_model_returns_it_anyway(self):
+        p = self.build(signal_gate=True)
+        content = json.dumps({"root_cause": "x", "incident_class": "failure", "action_type": "RESTART",
+                              "action_targets": ["leafy-backend"], "target_evidence": ["A1"], "threat_level": "high",
+                              "evidence": ["A1"], "confidence": 0.8, "action_parameters": {}})
+        r = parse_analysis(content, evidence_ids=p["evidence_ids"], target_values=p["target_values"],
+                           evidence_profile=p["evidence_profile"], allowed_actions=p["allowed_actions"])
+        self.assertEqual((r.action_type, r.proposed_action), ("NOTIFY", "RESTART"))
+
+    def test_hints_show_signals_and_the_action_they_support(self):
+        p = self.build(metrics=series("cpu_usage", [0.1, 2.9]), signal_hints=True)
+        self.assertIn("=== OBSERVED SIGNALS", p["user"])
+        self.assertIn("- resource_pressure: yes -> ", p["user"])
+        self.assertIn("- service_degraded: no\n", p["user"])
+        self.assertNotIn("No signal is on", p["user"])
+        self.assertIn("No signal is on", self.build(signal_hints=True)["user"])
+        self.assertTrue(p["user"].endswith("respond with JSON only."))
 
     def test_rules_mention_no_scenario_names(self):
         # 시나리오 id·대상 이름이 지침에 들어가면 하네스의 prompt_leaks 에 걸린다

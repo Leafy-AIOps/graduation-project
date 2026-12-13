@@ -23,7 +23,7 @@ builder 가 `build()` 입력(경보 라벨·룰 식·메트릭·로그·네트�
 | `outbound_suspicious` | NETWORK 흐름 중 출발지가 경보 대상 서비스이고 allowlist 위반 / 룰 식이 네트워크 채널(`log_type="network"`, `event_type="connection"`, `container_network_*`, `dst_ip`) / 경보 라벨에 `v2_dst_ip`·`dst_ip` | `network:allowlist_violation`, `rule:network_channel`, `alert:dst_ip_label` |
 | `resource_pressure` | `cpu_usage` 피크 ≥ 0.8 코어 / 메모리 비율 ≥ 0.9 / 룰 식이 cpu·메모리 메트릭 | `metrics:cpu_peak=N`, `metrics:memory_pressure`, `rule:resource_metric` |
 
-`resource_pressure` 는 이번에 기록만 한다(THROTTLE 상한 없음). 다른 서비스로의 connection refused·timeout 로그(의존 장애)는 `service_degraded` 가 아니다 — 이 컨테이너를 재시작해도 안 고쳐진다.
+#149 에서 `auth_failures`·`dependency_failure` 신호가 더해졌고 CPU 기준이 경보 시점 값 ≥ 0.5 코어로 바뀌었다(`SIGNAL_GATE_HINTS.md` 1절). 위 표는 #122 시점 기준이다. 다른 서비스로의 connection refused·timeout 로그(의존 장애)는 `service_degraded` 가 아니다 — 이 컨테이너를 재시작해도 안 고쳐진다.
 
 ## 3. 규칙 (`schemas/escalation.py`)
 
@@ -37,7 +37,7 @@ builder 가 `build()` 입력(경보 라벨·룰 식·메트릭·로그·네트�
 | 4 | RESTART·RECREATE·ROLLBACK 인데 `service_degraded` 거짓 | `restart_requires_degradation_evidence` |
 
 - 1·2 는 LLM 출력만 보므로 항상 적용된다. 3·4 는 `evidence_profile` 이 있을 때만(legacy 프롬프트·identity 없는 옛 픽스처는 None).
-- THROTTLE·LOCK_ACCOUNT·KILL_SESSIONS 는 상한을 두지 않는다(되돌릴 수 있거나 시간 제한이 있고, 과잉대응의 주범이 아니었다).
+- #122 시점에는 THROTTLE·LOCK_ACCOUNT·KILL_SESSIONS 에 상한을 두지 않았다. #149 에서 규칙 5(LOCK_ACCOUNT 는 `auth_failures` 필요, `lock_requires_auth_failure_evidence`)와 규칙 6(THROTTLE 은 `resource_pressure` 필요, `throttle_requires_resource_pressure`)을 더했다. KILL_SESSIONS 는 상한이 없다.
 - 걸리면 `action_type=NOTIFY`, `action_targets=[]`, `proposed_action=<원래 조치>`, `cap_reason=<사유>`. `analysis_status` 는 valid, `target_validation` 은 대상 검증 결과 그대로다(대상은 맞았고 조치만 보류).
 - 2차 권장 조치(`schemas/recommend.py`)는 이미 NOTIFY 라 건드리지 않는다. 대상 검증이 먼저 NOTIFY 로 낮춘 경우 상한 사유는 붙지 않는다.
 - LLM 이 `cap_reason` 을 보내도 버린다(파서 필드).

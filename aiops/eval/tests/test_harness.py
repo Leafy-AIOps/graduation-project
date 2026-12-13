@@ -209,6 +209,19 @@ class ArmTest(unittest.TestCase):
         self.assertIn("조치 상한 적용률", harness.render_table(summary))
         self.assertIn("cap: restart_requires_degradation_evidence", harness.render_table(summary))
 
+    def test_gate_and_hints_arms_switch_only_their_own_part(self):
+        records, _ = self.run_arm("gate")
+        self.assertNotIn("OBSERVED SIGNALS", records[0]["prompt"]["user"])
+        for r in self.control(records):     # 스키마를 무시한 가짜 답 RESTART 는 파서가 받친다
+            self.assertNotIn("RESTART", r["allowed_actions"])
+            self.assertEqual((r["result"]["action_type"], r["result"]["proposed_action"]), ("NOTIFY", "RESTART"))
+        records, _ = self.run_arm("hints")
+        self.assertIn("OBSERVED SIGNALS", records[0]["prompt"]["user"])
+        self.assertTrue(all(r["allowed_actions"] is None for r in records))
+        records, _ = self.run_arm("gate_hints")
+        self.assertIn("OBSERVED SIGNALS", records[0]["prompt"]["user"])
+        self.assertTrue(all(r["allowed_actions"] is not None for r in records))
+
     def test_prompt_and_cap_are_independent(self):
         records, summary = self.run_arm("prompt")
         self.assertIn("ESCALATION RULES", records[0]["prompt"]["system"])

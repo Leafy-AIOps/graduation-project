@@ -342,7 +342,8 @@ async def analyze_alerts(alerts: list[Alert], received_at: datetime | None = Non
                 prompt = prompt_builder.build(
                     alert=alert, metrics=metrics, logs=logs, container_name=identity.target,
                     network=network, identity=identity, evidence_sources=evidence_sources,
-                    rule=rule, received_at=received_at, log_meta=log_meta, bindings=_target_bindings)
+                    rule=rule, received_at=received_at, log_meta=log_meta, bindings=_target_bindings,
+                    signal_gate=settings.llm_signal_gate, signal_hints=settings.llm_signal_hints)
                 if prompt.get("truncated"):
                     logger.warning(f"[Pipeline] 프롬프트 섹션 잘림: {prompt.get('sections')}")
                 async with _llm_semaphore:

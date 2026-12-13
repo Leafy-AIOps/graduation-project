@@ -18,6 +18,7 @@ eval 로 본다. eval 은 기본 실행에서 빠지고 --include-eval 일 때�
 조치 상한 비교(#122): --arm 으로 ESCALATION RULES 지침(prompt)과 파서 상한(cap)을 따로 켠다.
   none = 둘 다 없음(기준선) | prompt = 지침만 | cap = 상한만(pipeline 기본값) | both = 둘 다
   bindings = 상한 + 대상 바인딩 허용 조치(#123, --target-bindings 필요) = 바인딩 파일을 준 pipeline 동작
+  gate = 상한 + 신호 게이트 | hints = 상한 + 신호 힌트 | gate_hints = 상한 + 둘 다 (builder_v2.build 의 signal_*)
 같은 픽스처에 네 arm 을 돌려 "지침이 모델 판단을 바꿨는지" 와 "상한이 얼마나 받쳐 주는지" 를 분리해 본다.
 
 픽스처 observations 키 (fixtures.capture_on_alert 가 저장할 내용):
@@ -69,7 +70,9 @@ from schemas.llm_output import LLMAnalysisResult, output_schema, parse_analysis 
 from v2 import registry, variants  # noqa: E402
 
 BUILDERS = ("legacy", "v2")
-ARMS = ("none", "prompt", "cap", "both", "bindings")   # bindings = cap + 대상 바인딩 허용 조치(#123)
+ARMS = ("none", "prompt", "cap", "both", "bindings",   # bindings = cap + 대상 바인딩 허용 조치(#123)
+        "gate", "hints", "gate_hints")                     # cap + 신호 게이트 / 신호 힌트 / 둘 다
+NO_CAP_ARMS = ("none", "prompt")
 CONTROL_PREFIX = "c_"   # 대조 시나리오 (registry id 규칙)
 # 조치 강도 순위: 과잉/과소 대응 판정용. 같은 순위끼리(PAUSE/ISOLATE)는 오답이지만 과잉·과소는 아니다.
 ACTION_RANK = {"NONE": 0, "NOTIFY": 1, "THROTTLE": 2, "LOCK_ACCOUNT": 2, "KILL_SESSIONS": 2,
@@ -203,7 +206,7 @@ def run_one(fx: dict, builder: str, prompt: dict, rep: int, seed_base: int, chat
                                 target_values=prompt.get("target_values"),
                                 action_candidates=prompt.get("action_candidates"),
                                 evidence_profile=prompt.get("evidence_profile"),
-                                escalation=arm in ("cap", "both", "bindings"),
+                                escalation=arm not in NO_CAP_ARMS,
                                 allowed_actions=prompt.get("allowed_actions"))
     record = {
         "fixture": fx["_file"], "scenario_id": fx["scenario_id"], "variant_id": fx.get("variant_id"),
@@ -290,9 +293,11 @@ def run(fixtures: list[dict], builders=("v2",), reps: int = 5, seed_base: int = 
             if builder == "v2":
                 inputs["escalation_rules"] = arm in ("prompt", "both")
                 inputs["bindings"] = bindings if arm == "bindings" else None
+                inputs["signal_gate"] = arm in ("gate", "gate_hints")
+                inputs["signal_hints"] = arm in ("hints", "gate_hints")
             else:
-                inputs.pop("escalation_rules", None)   # legacy 프롬프트에는 지침 절이 없다
-                inputs.pop("bindings", None)
+                for key in ("escalation_rules", "bindings", "signal_gate", "signal_hints"):   # legacy 에는 없는 인자
+                    inputs.pop(key, None)
             prompt = make_builder(builder).build(**inputs)
             for rep in range(reps):
                 records.append(run_one(fx, builder, prompt, rep, seed_base, chat, arm))
@@ -427,7 +432,8 @@ def main(argv=None) -> int:
     ap.add_argument("--include-eval", action="store_true", help="평가 분할 픽스처도 포함")
     ap.add_argument("--arm", choices=ARMS, default="cap",
                     help="조치 상한 비교: none(기준선) | prompt(지침만) | cap(상한만, 기본 = pipeline 동작) | both(둘 다) | "
-                         "bindings(상한 + 대상 바인딩 허용 조치, --target-bindings 필요)")
+                         "bindings(상한 + 대상 바인딩 허용 조치, --target-bindings 필요) | "
+                         "gate(상한 + 신호 게이트) | hints(상한 + 신호 힌트) | gate_hints(상한 + 둘 다)")
     ap.add_argument("--target-bindings", default=None,
                     help="Controller target bindings 파일(JSON/YAML). arm=bindings 일 때 대상별 허용 조치의 출처")
     ap.add_argument("--ollama-url", default=os.getenv("OLLAMA_URL", "http://localhost:11434"))
