@@ -160,7 +160,10 @@ def conditions(expr: str) -> tuple:
 
 
 def _subset(rule_labels: dict, alert_labels: dict) -> bool:
-    return all(alert_labels.get(k) == v for k, v in (rule_labels or {}).items())
+    # 룰 API 는 라벨을 룰 파일에 적힌 그대로 준다. 빈 값은 Prometheus 가 경보에서 지우는 라벨이고
+    # 템플릿({{ }})은 경보마다 값이 달라져서, 둘 다 경보 라벨과 같을 수 없다. 고정 라벨만 비교한다 (#152).
+    return all(alert_labels.get(k) == v for k, v in (rule_labels or {}).items()
+               if v and "{{" not in v)
 
 
 def _find_rule(data: dict, name: str, alert_labels: dict):

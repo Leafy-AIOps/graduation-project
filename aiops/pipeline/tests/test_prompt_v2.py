@@ -189,6 +189,29 @@ class RulesCollectorTest(unittest.TestCase):
             self.assertIsNone(r.value)
             self.assertIn("2 rules named Cpu, none match alert labels", r.error)
 
+    def test_empty_and_templated_rule_labels_are_not_compared(self):
+        # 올인원 룰(#85): 라벨을 지우는 빈 값과 템플릿 라벨은 경보 라벨과 같을 수 없다 (#152)
+        def handler(req):
+            if req.url.path == "/api/v1/rules":
+                return httpx.Response(200, json={"data": {"groups": [{"rules": [
+                    {"name": "Cpu", "type": "alerting", "query": "sum by (name) (irate(x[30s])) > 0.5", "duration": 30,
+                     "labels": {"severity": "warning", "site": "allinone", "id": "", "instance": "", "job": "",
+                                "target": "{{ $labels.name }}",
+                                "service": '{{ reReplaceAll "^leafy-" "" $labels.name }}'}}]}]}})
+            if req.url.path == "/api/v1/query":
+                return httpx.Response(200, json={"data": {"result": [
+                    {"metric": {"name": "leafy-backend"}, "value": [0, "0.8"]}]}})
+            return httpx.Response(404)
+        rc = RulesCollector("http://prom", "http://loki", transport=httpx.MockTransport(handler))
+        alert = {"alertname": "Cpu", "severity": "warning", "site": "allinone", "name": "leafy-backend",
+                 "target": "leafy-backend", "service": "backend"}
+        r = asyncio.run(rc.fetch("Cpu", alert, T0))
+        self.assertIsNone(r.error)
+        self.assertEqual((r.source, r.value, r.conditions), ("prometheus", 0.8, ((">", 0.5),)))
+        # 고정 라벨이 다르면 여전히 고르지 않는다
+        r = asyncio.run(rc.fetch("Cpu", {**alert, "site": "gc"}, T0))
+        self.assertIn("1 rules named Cpu, none match alert labels", r.error)
+
     def test_ambiguous_rules_are_not_guessed(self):
         def handler(req):
             if req.url.path == "/api/v1/rules":
