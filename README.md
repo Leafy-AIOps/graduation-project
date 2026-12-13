@@ -1,17 +1,47 @@
-# Leafy AIOps
+<p align="center">
+  <img src="docs/assets/banner.svg" width="100%" alt="Leafy AIOps — Observe · Analyze · Respond · Verify"/>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Leafy-AIOps/graduation-project/actions/workflows/project-tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/Leafy-AIOps/graduation-project/project-tests.yml?branch=main&style=flat-square&label=project%20tests" alt="Project tests"/></a>
+  <img src="https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11"/>
+  <img src="https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI"/>
+  <img src="https://img.shields.io/badge/Docker%20Compose-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose"/>
+  <img src="https://img.shields.io/badge/Prometheus-E6522C?style=flat-square&logo=prometheus&logoColor=white" alt="Prometheus"/>
+  <img src="https://img.shields.io/badge/Loki%20%C2%B7%20Grafana-F46800?style=flat-square&logo=grafana&logoColor=white" alt="Loki and Grafana"/>
+  <img src="https://img.shields.io/badge/Zeek-2E3E50?style=flat-square" alt="Zeek"/>
+  <img src="https://img.shields.io/badge/LLM-Gemini%20%7C%20Ollama-8E75B2?style=flat-square&logo=googlegemini&logoColor=white" alt="Gemini or Ollama"/>
+  <img src="https://img.shields.io/badge/HITL-Slack-4A154B?style=flat-square&logo=slack&logoColor=white" alt="Slack approval"/>
+</p>
+
+<p align="center">
+  <a href="#프로젝트-소개">소개</a> ·
+  <a href="#시스템-아키텍처">아키텍처</a> ·
+  <a href="#설치-및-실행-방법">설치·실행</a> ·
+  <a href="#사용-예시-및-api-개요">API</a> ·
+  <a href="docs/architecture/README.md">설계 문서</a> ·
+  <a href="docs/remote/SPLIT_E2E_RUNBOOK.md">E2E 런북</a> ·
+  <a href="docs/dev-rules.md">협업 규칙</a>
+</p>
+
+---
 
 ## 프로젝트 소개
 
-Leafy AIOps는 건국대학교 컴퓨터공학과 졸업 프로젝트로, 웹 애플리케이션의 장애와 보안 이상을 관측하고 로컬 LLM으로 원인을 분석하는 시스템입니다. 운영자가 경보를 받은 뒤 로그·메트릭·네트워크 정보를 각각 찾아야 하는 반복 작업을 줄이기 위해, 경보 발생 시점과 대상 서비스를 기준으로 데이터를 모아 근본 원인 분석(RCA)과 권장 조치를 생성합니다.
+Leafy AIOps는 건국대학교 컴퓨터공학과 졸업 프로젝트로, 웹 애플리케이션의 장애와 보안 이상을 관측하고 LLM(로컬 Ollama 또는 Google Gemini)으로 원인을 분석하는 시스템입니다. 운영자가 경보를 받은 뒤 로그·메트릭·네트워크 정보를 각각 찾아야 하는 반복 작업을 줄이기 위해, 경보 발생 시점과 대상 서비스를 기준으로 데이터를 모아 근본 원인 분석(RCA)과 권장 조치를 생성합니다.
 
 이 저장소는 수집·탐지 설정, FastAPI 기반 분석·대응 서비스, Grafana 대시보드, 실험 도구를 포함합니다. 관측 대상인 **Leafy frontend/backend 소스는 포함하지 않으며**, Compose에서 `gicks/ai-ops-leafy-frontend`, `gicks/ai-ops-leafy-backend` 이미지를 사용합니다. 단일 PC 통합 구성과 Tailscale 기반 2대 PC 구성을 제공합니다. **Phase 3 원격 Remediation Agent의 코드 구현·모의 테스트는 완료했으며, 기본 실행 모드는 `disabled`입니다.** 실제 PC 2 배포·운영 활성화·S2 원격 조치 E2E는 Phase 4에서 검증합니다. 일부 원격 메트릭 수집도 추가 구성이 필요합니다.
 
 ## 주요 기능
 
+<p align="center">
+  <img src="docs/assets/pipeline.svg" width="100%" alt="Observe → Detect → Analyze → Decide → Approve → Act &amp; Verify"/>
+</p>
+
 - **로그 수집·정규화**: Docker fluentd 드라이버 → Fluentd → Loki. JSON/텍스트 정규화, Docker partial 로그 재조립, 서비스 라벨 부여, 큰 로그 크기 제한을 처리합니다. 원격 호스트 PostgreSQL 17 jsonlog는 Fluent Bit으로 별도 인증 포트에 전송합니다.
 - **네트워크 관측**: Zeek가 backend 네트워크 네임스페이스에서 연결을 관측하고 Python Enricher가 서비스 식별 정보를 붙인 Canonical Network Event JSONL을 생성합니다.
 - **메트릭·규칙 기반 탐지**: 통합 구성에서 Prometheus와 node-exporter·cAdvisor·nginx-exporter·postgres-exporter를 사용합니다. Prometheus 규칙 6개와 Loki 규칙 11개(보안 9개·네트워크 2개)가 선언되어 있습니다. 규칙 선언과 실제 발화 여부는 구분해야 합니다.
-- **LLM 원인 분석**: Pipeline이 경보 전후 5분의 메트릭·앱 로그·네트워크 컨텍스트를 수집하고 Ollama에 전달합니다. 원인, 조치 유형·대상, 위협 심각도(`threat_level`), 근거, 신뢰도를 구조화합니다. 조치 위험도(`action_risk`)는 LLM 출력이 아닌 정책 엔진이 결정합니다.
+- **LLM 원인 분석**: Pipeline이 경보 전후 5분의 메트릭·앱 로그·네트워크 컨텍스트를 수집하고 LLM(`LLM_PROVIDER`: 기본 `ollama`, 선택 `gemini`)에 전달합니다. 원인, 조치 유형·대상, 위협 심각도(`threat_level`), 근거, 신뢰도를 구조화합니다. 조치 위험도(`action_risk`)는 LLM 출력이 아닌 정책 엔진이 결정합니다.
 - **정책 판단·인증된 승인**: [정책 파일](aiops/policy/remediation_policy.yml)이 실행 조건을 정합니다. RESTART·PAUSE·ISOLATE는 승인 필수이며, 로컬 THROTTLE의 자동 실행 후보는 신뢰도 0.8 이상·위협 medium/high 조건을 요구합니다. 원격 모드는 THROTTLE도 수동 승인으로 전환합니다. Pipeline 요청은 HMAC, Slack 콜백은 Slack 서명으로 검증합니다.
 - **원격 실행·검증·복구**: PC 1 RemoteExecutor → Tailscale/HTTPS → PC 2 Agent 경로를 제공합니다. Agent는 별도 HMAC·Allowlist·컨테이너 ID/이미지/라벨을 검증하고, 조치 전 증거와 멱등성 상태를 영속 저장합니다. 실행 후 Docker 상태를 확인하며, 원격 결과를 확인할 수 없으면 `UNKNOWN`으로 기록합니다.
 - **시각화·실험**: Grafana에서 메트릭·로그·분석 이력을 조회하고, `scenarios/`와 `aiops/eval/`에서 장애·보안 시나리오 및 LLM 평가 도구를 제공합니다.
@@ -90,13 +120,13 @@ LLM·정책·Slack 승인은 PC 1에 유지합니다. Agent는 정책 판단을 
 | 분석·대응 API | Python 3.11 컨테이너, FastAPI, Uvicorn, Pydantic 2, HTTPX |
 | 대응 정책·상태 | PyYAML 정책, Controller JSON 상태 저장소, Agent SQLite, Docker SDK, HMAC-SHA256 |
 | 네트워크 Enricher | Python 3.12 컨테이너, Docker SDK 7.1.0, PyYAML 6.0.2 |
-| LLM | Ollama, Compose 모델 `llama3.1:8b` |
+| LLM | Ollama(기본, Compose 모델 `llama3.1:8b`), Google Gemini(`LLM_PROVIDER=gemini`, `GEMINI_API_KEY`) |
 | 로그 | Fluentd 1.16, Ruby 필터, fluent-plugin-grafana-loki 1.3.0, fluent-plugin-concat 2.6.2, Loki, 원격 Fluent Bit |
 | 메트릭·알림·시각화 | Prometheus, Alertmanager, Grafana, node-exporter, cAdvisor, Nginx/PostgreSQL exporters, Slack webhook |
 | 네트워크·배포 | Zeek, Docker Compose v2, 원격 Tailscale, 선택적 NVIDIA GPU 오버레이 |
 | 관측 대상 | 외부 Leafy Nginx/Spring Boot 이미지, PostgreSQL 16(통합) / 호스트 17(원격), MinIO |
 
-현재 추적 파일에는 루트 `package.json`, 공통 Python 의존성 파일, GitHub Actions 워크플로가 없습니다. Python 의존성은 서비스별 `requirements.txt`, 실행 진입점은 각 `Dockerfile`에 있습니다. 다수 인프라 이미지는 `latest`를 사용합니다.
+현재 추적 파일에는 루트 `package.json`과 공통 Python 의존성 파일이 없습니다. GitHub Actions는 `.github/workflows/`의 5개 워크플로(project-tests, commit-lint, pr-template-check, issue-policy, collaboration-labels)로 테스트와 협업 규칙을 검사합니다. Python 의존성은 서비스별 `requirements.txt`, 실행 진입점은 각 `Dockerfile`에 있습니다. 다수 인프라 이미지는 `latest`를 사용합니다.
 
 ## 디렉터리 구조
 

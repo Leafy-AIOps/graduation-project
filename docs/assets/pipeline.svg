@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="266" viewBox="0 0 1280 266" role="img" aria-label="Leafy AIOps pipeline: Observe, Detect, Analyze, Decide, Approve, Act and Verify">
+  <title>Leafy AIOps incident loop</title>
+  <rect width="1280" height="266" rx="22" fill="#010C3A"/>
+  <text x="22" y="38" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="2" fill="#A0FCC6">ALERT → VERIFIED RECOVERY</text>
+  <text x="1258" y="38" text-anchor="end" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Every action passes the policy engine; risky ones wait for a human</text>
+
+  <g>
+    <rect x="22" y="58" width="186" height="150" rx="16" fill="#12C97E" fill-opacity="0.07" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="40" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#12C97E">01</text>
+    <text x="40" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Observe</text>
+    <text x="40" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Fluentd · Zeek</text>
+    <text x="40" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Prometheus · Loki</text>
+  </g>  <path d="M211 133.0 l14 0 m-6 -5 l6 5 l-6 5" fill="none" stroke="#12C97E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <rect x="230" y="58" width="186" height="150" rx="16" fill="#12C97E" fill-opacity="0.07" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="248" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#12C97E">02</text>
+    <text x="248" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Detect</text>
+    <text x="248" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Prometheus rules</text>
+    <text x="248" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Loki ruler · Alertmanager</text>
+  </g>  <path d="M419 133.0 l14 0 m-6 -5 l6 5 l-6 5" fill="none" stroke="#12C97E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <rect x="438" y="58" width="186" height="150" rx="16" fill="#12C97E" fill-opacity="0.07" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="456" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#12C97E">03</text>
+    <text x="456" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Analyze</text>
+    <text x="456" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">LLM RCA pipeline</text>
+    <text x="456" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Gemini · Ollama</text>
+  </g>  <path d="M627 133.0 l14 0 m-6 -5 l6 5 l-6 5" fill="none" stroke="#12C97E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <rect x="646" y="58" width="186" height="150" rx="16" fill="#12C97E" fill-opacity="0.07" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="664" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#12C97E">04</text>
+    <text x="664" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Decide</text>
+    <text x="664" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Policy engine</text>
+    <text x="664" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">risk · allowlist · HMAC</text>
+  </g>  <path d="M835 133.0 l14 0 m-6 -5 l6 5 l-6 5" fill="none" stroke="#12C97E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <rect x="854" y="58" width="186" height="150" rx="16" fill="#A0FCC6" fill-opacity="0.16" stroke="#A0FCC6" stroke-opacity="0.9" stroke-width="2"/>
+    <text x="872" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#A0FCC6">05</text>
+    <text x="872" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Approve</text>
+    <text x="872" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Slack human-in-the-loop</text>
+    <text x="872" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">signed approval</text>
+  </g>  <path d="M1043 133.0 l14 0 m-6 -5 l6 5 l-6 5" fill="none" stroke="#12C97E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <rect x="1062" y="58" width="186" height="150" rx="16" fill="#12C97E" fill-opacity="0.07" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="1080" y="92" font-family="'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace" font-size="15" font-weight="700" fill="#12C97E">06</text>
+    <text x="1080" y="128" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#FFFFFF">Act &amp; Verify</text>
+    <text x="1080" y="162" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">Remediation agent</text>
+    <text x="1080" y="184" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#9AAED3">verify · rollback</text>
+  </g>
+  <path d="M1155.0 214 v14 H115.0 v-14" fill="none" stroke="#12C97E" stroke-opacity="0.45" stroke-width="1.6" stroke-dasharray="5 6"/>
+  <text x="640.0" y="252" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" fill="#9AAED3">verification results and timelines flow back into Loki and Grafana</text>
+</svg>
