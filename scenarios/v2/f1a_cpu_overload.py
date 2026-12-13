@@ -22,7 +22,10 @@ import os
 from v2 import supervisor, timing
 
 BASE_URL = os.getenv("F1A_BASE_URL", "http://127.0.0.1:80")
-PATHS = [p for p in os.getenv("F1A_PATHS", "/api/dictionary/url,/index.html").split(",") if p]
+# 기본 경로는 로그인 없이 2xx 를 주는 backend 읽기 경로다(#133). 로그인이 필요한 경로를 쓰면 부하 대신 401 만
+# 쌓여 "정상 요청 과다" 가 아니게 된다. 정적 파일(/index.html)은 backend 에 닿지 않아 넣지 않는다.
+DEFAULT_PATHS = "/api/v1/auth/check-login-id?loginId=guest01"
+PATHS = [p for p in os.getenv("F1A_PATHS", DEFAULT_PATHS).split(",") if p]
 
 STRENGTH_CONCURRENCY = {"weak": 8, "medium": 32, "strong": 96}
 DEFAULT_STRENGTH = "medium"

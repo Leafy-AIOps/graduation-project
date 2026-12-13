@@ -38,7 +38,7 @@ $env:V2_COMPOSE_FILES = "docker-compose.yml,docker-compose.hostdb.yml,docker-com
 | S1-a | `S1A_PARAM` | `loginId` | 기본 `login_id` 면 check-login-id 가 400 → "앱까지 통과(2xx)" 조건이 깨진다 |
 | S1-c | `S1C_LOGIN_PATH` | `/api/v1/auth/login` | 기본 `/api/auth/login` 은 없는 경로 |
 | S1-c | `S1C_LOGIN_ID` | `<S1-c 전용 테스트 계정>` | 실사용자 금지. C-e 는 이 계정을 고르지 않는다 |
-| F1-a · C-b | `F1A_PATHS` | `<무인증 backend 경로, 쉼표>` | 인증이 필요한 경로면 CPU 부하 대신 **401 만** 쌓여 오탐이 된다. `preflight --http` 로 401/403 이 아닌지 확인 |
+| F1-a · C-b | `F1A_PATHS` | `<무인증 backend 경로, 쉼표>` | 인증이 필요한 경로면 CPU 부하 대신 **401 만** 쌓여 오탐이 된다. 기본값은 무인증 2xx 경로(`/api/v1/auth/check-login-id?loginId=...`)다. `preflight --http` 가 실제로 쓸 경로(env 가 없으면 기본값)가 2xx 인지 확인한다 |
 | S2-d | `S2D_HOSTS` | `<leafy-net 에 실제 있는 서비스 이름>` | 기본 `db,minio,frontend,fluentd,cadvisor` 에는 split 에서 컨테이너가 아닌 이름(db = 호스트 PG)이나 없을 수 있는 이름이 섞인다. `docker network inspect <project>_leafy-net` 으로 확인 |
 | S1-d · C-g | `S1D_KEYS` · `CG_KEYS` | `<공개 nongsaro_img 키, 쉼표>` | **journal(사용자 사진) 키는 넣지 않는다.** preflight 가 `journal/` 을 거부 |
 | F3-a · F3-b · C-h | `F3A_BACKUP_DIR` · `CH_BACKUP_DIR` | `<저장소 밖>` | 백업 덤프 위치 |
@@ -57,7 +57,7 @@ python -m v2.preflight --http s1_a_input_attack f1_a_cpu_overload         # + �
 ```
 
 - **경로·파라미터**: URL 경로 env 가 `/` 로 시작하는지(Git Bash 변환 탐지), `S1A_PARAM`·`S1C_LOGIN_PATH` 가 야간 확정값인지.
-  `--http` 는 `S1A_PATH?S1A_PARAM=...` 이 2xx 인지(400 이면 파라미터 오류), `F1A_PATHS` 각각이 401/403 이 아닌지 본다.
+  `--http` 는 `S1A_PATH?S1A_PARAM=...` 이 2xx 인지(400 이면 파라미터 오류), `F1A_PATHS`(없으면 기본 경로) 각각이 2xx 인지 본다.
 - **계정**: `S1C_LOGIN_ID` 설정, C-e·C-g 용 `accounts.json` 존재(§4.3). S1-c 로그인 경로는 **요청하지 않는다**(인증 실패 로그가 남으므로).
 - **컨테이너 ID** (`--docker`): backend·frontend·minio·Zeek 의 ID 와 실행 여부, **Zeek 가 지금 backend 의 netns 를 보는지**
   (backend 를 재생성하면 Zeek 는 옛 netns 에 남아 네트워크 시나리오가 전부 미관측이 된다 → `docker restart network-observer-zeek`).

@@ -340,6 +340,16 @@ class Preflight(unittest.TestCase):
         self.assertEqual(self.levels(rows, "F1A /api/v1/my-plants"), ["FAIL"])
         self.assertEqual(self.levels(rows, "S1A 경로·파라미터"), ["FAIL"])
 
+    def test_http_checks_f1a_default_path_and_requires_2xx(self):
+        from v2 import f1a_cpu_overload as f1a
+        seen = []
+        rows = preflight.check_http({}, ["c_b_short_load_spike"], get=lambda u: seen.append(u) or 200)
+        self.assertEqual(seen, [f1a.BASE_URL + f1a.DEFAULT_PATHS])          # env 가 없어도 기본 경로를 확인한다
+        self.assertEqual(self.levels(rows, "F1A " + f1a.DEFAULT_PATHS), ["OK"])
+        for code in (302, 401, 0):
+            rows = preflight.check_http({"F1A_PATHS": "/p"}, ["f1_a_cpu_overload"], get=lambda u: code)
+            self.assertEqual(self.levels(rows, "F1A /p"), ["FAIL"])
+
 
 if __name__ == "__main__":
     unittest.main()
