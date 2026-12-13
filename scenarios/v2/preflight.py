@@ -3,7 +3,7 @@
 
   python -m v2.preflight [id ...]            # env·경로·Git Bash 변환만 (네트워크·Docker 안 씀)
   python -m v2.preflight --docker [id ...]   # + 컨테이너 존재·실행·ID, Zeek netns 가 현재 backend 인지, 이미지
-  python -m v2.preflight --http [id ...]     # + 앱에 무해한 GET 몇 건(index, S1A 파라미터, F1A 경로 인증 여부)
+  python -m v2.preflight --http [id ...]     # + 앱에 무해한 GET 몇 건(index, S1A 파라미터, F1A 경로가 2xx 인지)
 
 id 를 안 주면 전체. --http 요청도 nginx 로그에 남으니 측정 구간 **밖에서** 돌린다.
 비밀값(DB_PASSWORD 등)은 있는지만 보고 값은 출력하지 않는다. 결과: OK / WARN / FAIL, FAIL 이 있으면 rc=1.
@@ -187,11 +187,14 @@ def check_http(env, ids, get=_get) -> list[tuple[str, str, str]]:
         path = env.get("S1A_PATH", "/api/v1/auth/check-login-id")
         s = get(f"{env['S1A_BASE_URL'].rstrip('/')}{path}?{env.get('S1A_PARAM', 'login_id')}=preflight01")
         out.append(("OK" if 200 <= s < 300 else "FAIL", "S1A 경로·파라미터", f"{s} (400 이면 S1A_PARAM 오류)"))
-    if any(i in ids for i in ("f1_a_cpu_overload", "c_b_short_load_spike")) and env.get("F1A_BASE_URL"):
-        for p in [p for p in (env.get("F1A_PATHS") or "").split(",") if p]:
-            s = get(env["F1A_BASE_URL"].rstrip("/") + p)
-            out.append(("OK" if 200 <= s < 400 else "FAIL", f"F1A {p}",
-                        f"{s} (401/403 이면 인증 필요 경로 — CPU 대신 401 만 생긴다)"))
+    if any(i in ids for i in ("f1_a_cpu_overload", "c_b_short_load_spike")):
+        # env 를 안 준 경우 시나리오가 실제로 쓸 기본값을 본다 (#133: 기본 경로가 401 인 채로 실행됐다).
+        from v2 import f1a_cpu_overload as f1a
+        base = env.get("F1A_BASE_URL") or f1a.BASE_URL
+        for p in [p for p in (env.get("F1A_PATHS") or f1a.DEFAULT_PATHS).split(",") if p]:
+            s = get(base.rstrip("/") + p)
+            out.append(("OK" if 200 <= s < 300 else "FAIL", f"F1A {p}",
+                        f"{s} (2xx 가 아니면 정상 요청 부하가 아니다 — 401/403 은 인증 필요 경로)"))
     return out
 
 
